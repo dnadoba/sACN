@@ -240,8 +240,10 @@ struct DMPLayer {
     private static let lengthStartingByte: UInt16 = 115
     static let propertyValueCountRange = 123...124
     static let flagsAndLengthRange = 115...116
-    
+    static let startCodeIndex = 125
+
     var dmxData: Data
+    var startCode: UInt8 = 0x00
     var count: Int {
         dmpLayerTemplate.count + dmxData.count
     }
@@ -254,6 +256,7 @@ struct DMPLayer {
         let pduLength = fullPacketLength - (Self.lengthStartingByte - 1)
         data[DMPLayer.flagsAndLengthRange] = flagsAndLength(length: pduLength).networkByteOrder.data
         data[DMPLayer.propertyValueCountRange] = UInt16(1 + dmxData.count).networkByteOrder.data
+        data[DMPLayer.startCodeIndex] = startCode
         data[126..<(126 + dmxData.count)] = dmxData
     }
 }
@@ -386,10 +389,10 @@ public final class Connection {
         return sequenceNumber
     }
     /// Send the given DMX Data to `universe`
-    /// - Parameter
-    ///   - data: DMX data. data count must be smaller or euqal to 512
-    ///   - priority:  sACN Package Priority beteween 1 and 200. Default is 100
-    ///   - isPreviewData:  default is false
+    /// - Parameters:
+    ///   - data: DMX data. data count must be smaller or equal to 512
+    ///   - priority: sACN Package Priority between 1 and 200. Default is 100
+    ///   - isPreviewData: default is false
     public func sendDMXData(_ data: Data, priority: UInt8 = 100, isPreviewData: Bool = false) {
         assert(data.count <= 512, "DMX data count must be smaller or equal to 512")
         let dmpLayer = DMPLayer(dmxData: data)
@@ -400,6 +403,25 @@ public final class Connection {
         } else {
             framingLayer.options.remove(.previewData)
         }
+        let packet = DataPacket(rootLayer: rootLayer, framingLayer: framingLayer, dmpLayer: dmpLayer)
+        let packetData = packet.getData(sequenceNumber: getNextSequenceNumber())
+        connection.send(content: packetData, completion: .idempotent)
+    }
+    /// Send per-address priority data (E1.31 START code 0xDD).
+    ///
+    /// Each byte in `data` represents the priority for the corresponding DMX address.
+    /// Priority 0 means "do not look at this address from this source."
+    /// Shares the same sequence counter as DMX data packets to maintain a single
+    /// monotonic sequence per source, matching ETC Eos behavior.
+    ///
+    /// - Parameters:
+    ///   - data: Priority values per address. Count must be <= 512.
+    ///   - priority: sACN universe priority between 1 and 200. Default is 100.
+    public func sendPerAddressPriority(_ data: Data, priority: UInt8 = 100) {
+        assert(data.count <= 512, "Priority data count must be smaller or equal to 512")
+        let dmpLayer = DMPLayer(dmxData: data, startCode: 0xDD)
+        var framingLayer = dataFramginLayer
+        framingLayer.priority = priority
         let packet = DataPacket(rootLayer: rootLayer, framingLayer: framingLayer, dmpLayer: dmpLayer)
         let packetData = packet.getData(sequenceNumber: getNextSequenceNumber())
         connection.send(content: packetData, completion: .idempotent)
